@@ -5,6 +5,7 @@ const PAGE_SIZE = 25;
 
 let allRows = [];
 let page = 1;
+let checkFilter = 'all';
 
 function fmtSize(bytes) {
   if (!bytes) return '—';
@@ -76,7 +77,7 @@ function rowEl(r) {
     { v: label(r), cls: 'lib-title' },
     { v: fmtDate(r.created_at), label: 'Ripped' },
     { v: fmtSize(r.file_size_bytes), label: 'Size' },
-    { v: fmtDuration(r.rip_seconds), label: 'Duration' },
+    { v: fmtDuration(r.rip_seconds), label: 'Rip time' },
     { v: aspectLabel(r.aspect), label: 'Aspect' },
     { v: r.encoder_mode || '—', label: 'Encoder' },
     { v: r.status, label: 'Status' },
@@ -88,6 +89,19 @@ function rowEl(r) {
     if (c.label) td.dataset.label = c.label;
     tr.appendChild(td);
   }
+  const report = ripReport(r.health, r.status);
+  const result = document.createElement(report.text ? 'details' : 'span');
+  result.className = `lib-check check-${report.kind}`;
+  if (report.text) {
+    const summary = document.createElement('summary');
+    summary.textContent = report.label;
+    const detail = document.createElement('div');
+    detail.textContent = report.text;
+    result.append(summary, detail);
+  } else {
+    result.textContent = report.label;
+  }
+  $('.lib-title', tr).appendChild(result);
   if (r.status !== 'done') tr.classList.add('row-muted');
   return tr;
 }
@@ -104,7 +118,18 @@ function emptyRow(msg) {
 
 function render() {
   const f = readFilters();
-  const filtered = allRows.filter((r) => matches(r, f));
+  const counts = {all: 0, review: 0, passed: 0, unchecked: 0};
+  const filtered = allRows.filter((r) => {
+    if (!matches(r, f)) return false;
+    const {kind} = ripReport(r.health, r.status);
+    counts.all++;
+    counts[kind]++;
+    return checkFilter === 'all' || kind === checkFilter;
+  });
+  for (const btn of document.querySelectorAll('[data-check]')) {
+    btn.setAttribute('aria-pressed', String(checkFilter === btn.dataset.check));
+    $('strong', btn).textContent = counts[btn.dataset.check];
+  }
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   if (page > totalPages) page = totalPages;
   if (page < 1) page = 1;
@@ -153,6 +178,12 @@ async function load() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  for (const btn of document.querySelectorAll('[data-check]')) {
+    btn.addEventListener('click', () => {
+      checkFilter = btn.dataset.check;
+      resetToFirstPageAndRender();
+    });
+  }
   $('#lib-search').addEventListener('input', resetToFirstPageAndRender);
   for (const id of ['#lib-type', '#lib-format', '#lib-aspect', '#lib-status', '#lib-date-from', '#lib-date-to']) {
     $(id).addEventListener('change', resetToFirstPageAndRender);
@@ -160,6 +191,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#lib-prev').addEventListener('click', () => { if (page > 1) { page--; render(); } });
   $('#lib-next').addEventListener('click', () => { page++; render(); });
   $('#lib-clear').addEventListener('click', () => {
+    checkFilter = 'all';
     $('#lib-search').value = '';
     $('#lib-type').value = 'all';
     $('#lib-format').value = 'all';

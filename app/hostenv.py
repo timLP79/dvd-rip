@@ -391,3 +391,15 @@ def describe() -> dict[str, object]:
         "scratch_dir": os.getenv("MAKEMKV_SCRATCH", default_scratch_dir()),
         "dvd_device_override": os.getenv("DVD_DEVICE") or None,
     }
+
+
+def drive_errors(device: str) -> Optional[int]:
+    """Linux SCSI I/O errors. Device numbers survive container path remapping."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        number = os.stat(device).st_rdev
+        key = f"{os.major(number)}:{os.minor(number)}"
+        return int((Path("/sys/dev/block") / key / "device/ioerr_cnt").read_text().strip(), 0)
+    except (OSError, ValueError):
+        return None

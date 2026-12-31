@@ -52,7 +52,7 @@ Cross-reference related issues and use `bd dep relate A B` for overlap. Use `bd 
 
 | Gate | Evidence |
 | --- | --- |
-| Local | Run `make test`, `git diff --check` and inspect the complete staged diff. Check changed JavaScript with `node --check`. Validate Compose with `docker compose config --quiet` and build changed images with `make build`. Run any applicable lint and type checks. |
+| Local | Run `make test`, `git diff --check` and inspect the complete staged diff. Check changed JavaScript with `node --check` and run `node tests/health.test.js`. Validate Compose with `docker compose config --quiet` and build changed images with `make build`. Run any applicable lint and type checks. |
 | Operator-facing UI | Exercise active, empty, error and recovered states on desktop and phone. Use isolated fixtures. Keep the live drive and output directory untouched. |
 | Encoder and host changes | Run the hostenv, API, presets and Compose suites. Record physical Linux or macOS validation separately. Keep missing hardware evidence open. |
 | Independent review | Before opening a PR, have a separate read-only reviewer compare the diff with the criteria. Request defects, regressions and missing tests. Verify findings, fix significant problems, rerun checks and repeat review after material changes. Disclose missing checks or unavailable review. |

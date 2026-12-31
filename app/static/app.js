@@ -696,6 +696,7 @@ function collectSelections() {
   for (const row of rows) {
     if (!$('.pick', row).checked) continue;
     const index = Number(row.dataset.titleIndex);
+    const duration_seconds = state.scan.titles.find(t => t.index === index)?.duration_seconds;
     const audio_tracks = $$('input[data-role="audio"]:checked', row).map((cb) => Number(cb.value));
     const subtitle_tracks = $$('input[data-role="subtitle"]:checked', row).map((cb) => Number(cb.value));
     if (isTV) {
@@ -705,6 +706,7 @@ function collectSelections() {
         : Number($('.ep-num', row).value) || index;
       out.push({
         index,
+        duration_seconds,
         audio_tracks,
         subtitle_tracks,
         episode_number: epNum,
@@ -715,6 +717,7 @@ function collectSelections() {
       movieCounter += 1;
       out.push({
         index,
+        duration_seconds,
         audio_tracks,
         subtitle_tracks,
         part_index: movieCounter,
@@ -777,7 +780,7 @@ async function refreshJobs() {
   list.replaceChildren();
   for (const job of jobs) {
     list.appendChild(renderJob(job));
-    streamJob(job.id);
+    if (['queued', 'running'].includes(job.status)) streamJob(job.id);
   }
 }
 
@@ -801,11 +804,16 @@ function updateJob(li, job) {
   statusEl.className = `job-status ${job.status}`;
   statusEl.textContent = job.status;
   $('.progress-bar', li).style.width = `${Math.max(0, Math.min(100, job.percent || 0))}%`;
+  const report = ripReport(job.health, job.status, job.verifying);
+  const health = $('.job-health', li);
+  health.hidden = !job.health;
+  health.className = `job-health check-${report.kind}`;
+  health.textContent = [report.label, report.text].filter(Boolean).join(' · ');
   const meta = [];
   if (job.phase) meta.push(job.phase);  // backend sends a human-readable stage label
   if (job.percent != null) meta.push(`${(job.percent).toFixed(1)}%`);
-  if (job.fps != null) meta.push(`${job.fps.toFixed(1)} fps`);
-  if (job.eta_seconds != null) meta.push(fmtEta(job.eta_seconds));
+  if (job.status === 'running' && !report.paused && job.fps != null) meta.push(`${job.fps.toFixed(1)} fps`);
+  if (job.status === 'running' && !report.paused && job.eta_seconds != null) meta.push(fmtEta(job.eta_seconds));
   $('.job-meta', li).textContent = meta.join(' · ');
   const errEl = $('.job-error', li);
   if (job.error) {
@@ -816,8 +824,8 @@ function updateJob(li, job) {
   }
   const cancelBtn = $('.job-cancel', li);
   const terminal = ['done', 'failed', 'cancelled'].includes(job.status);
-  cancelBtn.disabled = terminal;
-  cancelBtn.hidden = terminal;
+  cancelBtn.disabled = terminal || job.verifying;
+  cancelBtn.hidden = terminal || job.verifying;
 }
 
 function streamJob(jobId) {
@@ -839,8 +847,14 @@ function streamJob(jobId) {
     }
   });
   es.onerror = () => {
-    es.close();
-    state.jobStreams.delete(jobId);
+    // EventSource retries temporary outages. Avoid displaying stale estimates.
+    const li = document.querySelector(`#jobs-list .job[data-id="${jobId}"]`);
+    if (li) {
+      $('.job-meta', li).textContent = es.readyState === EventSource.CLOSED
+        ? 'Updates stopped. Refresh to check the job.' : 'Reconnecting…';
+      $('.job-health', li).hidden = true;
+    }
+    if (es.readyState === EventSource.CLOSED) state.jobStreams.delete(jobId);
   };
 }
 

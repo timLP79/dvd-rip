@@ -26,6 +26,13 @@
     <section class="panel">
       <div class="section-head"><h2>Library</h2><span id="lib-count" class="rip-status"></span></div>
 
+      <div class="check-summary" role="group" aria-label="Filter by file check">
+        <button type="button" data-check="all" aria-pressed="true">All results <strong>0</strong></button>
+        <button type="button" data-check="review" aria-pressed="false">Review <strong>0</strong></button>
+        <button type="button" data-check="passed" aria-pressed="false">Decode passed <strong>0</strong></button>
+        <button type="button" data-check="unchecked" aria-pressed="false">Not checked <strong>0</strong></button>
+      </div>
+      <p class="check-note">Counts follow the filters below. A clean decode can still miss scenes skipped during a read error.</p>
       <div class="lib-filters">
         <label class="lib-field"><span>Search</span>
           <input type="search" id="lib-search" placeholder="Title, year, S01E03…" /></label>
@@ -66,7 +73,7 @@
 
       <table id="library" class="titles">
         <thead>
-          <tr><th>Title</th><th>Ripped</th><th>Size</th><th>Duration</th><th>Aspect</th><th>Encoder</th><th>Status</th></tr>
+          <tr><th>Title</th><th>Ripped</th><th>Size</th><th>Rip time</th><th>Aspect</th><th>Encoder</th><th>Status</th></tr>
         </thead>
         <tbody id="library-body"></tbody>
       </table>
@@ -79,6 +86,7 @@
     </section>
   </main>
 
+  <script src="/static/health.js?v={{ asset_version }}"></script>
   <script src="/static/library.js?v={{ asset_version }}"></script>
 </body>
 </html>

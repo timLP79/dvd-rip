@@ -35,7 +35,7 @@ from .library import Library
 from .paths import audiobook_path, movie_path, sanitize, tv_episode_path, unique_path
 from .presets import build_handbrake_args
 from .push import PushSender
-from . import bluray, cd
+from . import bluray, cd, health
 
 log = logging.getLogger(__name__)
 
@@ -217,8 +217,14 @@ class Ripper:
             return False
         if job.status in (JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED):
             return False
-        if job_id == self._current_job_id and self._current_process is not None:
+        if job.verifying:
+            return False
+        if job_id == self._current_job_id and (
+            self._current_process is not None or job_id in self._selections
+        ):
             self._cancelling.add(job_id)
+            if self._current_process is None:
+                return True
             try:
                 self._current_process.terminate()
             except ProcessLookupError:
@@ -234,8 +240,9 @@ class Ripper:
         queue: asyncio.Queue[Job] = asyncio.Queue()
         self._subscribers[job_id].append(queue)
         try:
-            yield job.model_copy()
-            if job.status in (JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED):
+            initial = job.model_copy()
+            yield initial
+            if initial.status in (JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED):
                 return
             while True:
                 update = await queue.get()
@@ -267,49 +274,88 @@ class Ripper:
             return
         selection, encoder_mode, output_path, burn_forced, disc_format = self._selections[job_id]
         started = time.monotonic()
-        if disc_format == "bluray":
-            await self._run_bluray_job(job_id, selection, encoder_mode, output_path,
-                                       burn_forced, started)
-        else:
-            await self._run_dvd_job(job_id, selection, encoder_mode, output_path,
-                                    burn_forced, started)
-
-    async def _run_dvd_job(self, job_id: str, selection: TitleSelection, encoder_mode: EncoderMode,
-                           output_path: str, burn_forced: bool, started: float) -> None:
-        log.info("starting DVD rip job %s", job_id)
-        self._update(job_id, status=JobStatus.RUNNING, percent=0.0)
-        # Keep the last N non-progress output lines so a failure can report WHY
-        # (CSS decryption error, disk full, no audio track) instead of a bare exit code.
+        job = self._jobs[job_id]
+        self._current_job_id = job_id
+        log.info("starting %s rip job %s", disc_format, job_id)
+        self._update(job_id, status=JobStatus.RUNNING)
         tail: Deque[str] = deque(maxlen=25)
+        mkv_path = None
         try:
-            rc = await self._run_handbrake(
-                job_id, input_file=None, output_path=output_path,
-                selection=selection, encoder_mode=encoder_mode, burn_forced=burn_forced, tail=tail)
+            device = await self._resolve_device()
+            # An earlier queued job could have claimed the destination after enqueue.
+            output_path = str(unique_path(Path(output_path)))
+            self._records[job_id].output_path = output_path
+            self._update(job_id, output_path=output_path)
+            async with health.monitor(job, device, lambda h: self._update(job_id, health=h)):
+                if disc_format == "bluray" and job_id not in self._cancelling:
+                    self._update(job_id, phase="Analyzing disc")
+                    try:
+                        mkv_path = await bluray.decrypt_title(
+                            device, selection.index, self.scratch_dir,
+                            on_progress=lambda p: self._update(job_id, percent=p),
+                            on_stage=lambda label: self._update(job_id, phase=label, percent=0.0),
+                            register_proc=lambda proc: self._register_video_proc(job_id, proc),
+                        )
+                    except Exception as exc:
+                        _sweep_scratch(self.scratch_dir)
+                        if job_id not in self._cancelling:
+                            raise RuntimeError(_friendly_makemkv_error(str(exc))) from exc
+                    finally:
+                        self._current_process = None
+                    self._update(job_id, phase="Encoding video", percent=0.0)
+                rc = None
+                if job_id not in self._cancelling:
+                    rc = await self._run_handbrake(
+                        job_id, input_file=str(mkv_path) if mkv_path else None,
+                        output_path=output_path, selection=selection, encoder_mode=encoder_mode,
+                        burn_forced=burn_forced, tail=tail)
+                    if rc == 0 and job_id not in self._cancelling:
+                        # Close the cancellation window before the final monitor sample.
+                        self._update(job_id, verifying=True, phase="Checking video and audio",
+                                     percent=100.0, fps=None, eta_seconds=None)
+
+            if rc != 0 or job_id in self._cancelling:
+                if rc is not None:
+                    _cleanup_partial(output_path)
+                cancelled = rc is None or rc < 0 or job_id in self._cancelling
+                status = JobStatus.CANCELLED if cancelled else JobStatus.FAILED
+                error = None if cancelled else "\n".join([f"HandBrakeCLI exited with code {rc}", *tail])
+                self._update(job_id, status=status, phase=None, error=error)
+                self._save_record(job_id, status, error=error)
+                return
+
             elapsed = int(time.monotonic() - started)
-            if rc == 0:
-                self._update(job_id, status=JobStatus.DONE, percent=100.0)
-                self._save_record(job_id, JobStatus.DONE, rip_seconds=elapsed)
-            else:
-                cancelled = rc < 0 or job_id in self._cancelling or self._jobs[job_id].status == JobStatus.CANCELLED
-                _cleanup_partial(output_path)
-                if cancelled:
-                    self._update(job_id, status=JobStatus.CANCELLED)
-                    self._save_record(job_id, JobStatus.CANCELLED)
-                else:
-                    detail = "\n".join(tail).strip()
-                    message = f"HandBrakeCLI exited with code {rc}"
-                    if detail:
-                        message += f"\n{detail}"
-                    self._update(job_id, status=JobStatus.FAILED, error=message)
-                    self._save_record(job_id, JobStatus.FAILED, error=message)
+            try:
+                check = await health.verify(output_path, selection.duration_seconds)
+            except Exception:
+                log.exception("File verification unavailable for job %s", job_id)
+                check = health.FileCheck(status="unavailable", detail="File check interrupted")
+            result = job.health.model_copy(update={"check": check})
+            self._update(job_id, status=JobStatus.DONE, verifying=False, phase=None, health=result)
+            self._save_record(job_id, JobStatus.DONE, rip_seconds=elapsed)
         finally:
+            self._current_process = None
+            self._current_job_id = None
             self._cancelling.discard(job_id)
+            if mkv_path is not None:
+                try:
+                    Path(mkv_path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _register_video_proc(self, job_id: str, proc: asyncio.subprocess.Process) -> None:
+        self._current_process = proc
+        if proc is not None and job_id in self._cancelling:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
 
     async def _run_handbrake(self, job_id: str, *, input_file: Optional[str], output_path: str,
                              selection: TitleSelection, encoder_mode: EncoderMode,
                              burn_forced: bool, tail: Deque[str]) -> int:
         args = build_handbrake_args(
-            device=await self._resolve_device(),
+            device=self.device,
             title_index=selection.index,
             output_path=output_path,
             audio_tracks=selection.audio_tracks,
@@ -321,77 +367,12 @@ class Ripper:
         log.info("handbrake job %s: %s", job_id, shlex.join(args))
         proc = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-        self._current_process = proc
-        self._current_job_id = job_id
+        self._register_video_proc(job_id, proc)
         try:
             await self._consume_progress(job_id, proc, tail)
             return await proc.wait()
         finally:
             self._current_process = None
-            self._current_job_id = None
-
-    async def _run_bluray_job(self, job_id: str, selection: TitleSelection,
-                              encoder_mode: EncoderMode, output_path: str,
-                              burn_forced: bool, started: float) -> None:
-        tail: Deque[str] = deque(maxlen=25)
-        mkv_path = None
-        try:
-            # Phase 1: decrypt (makemkvcon). A cancel kills the process, which makes
-            # decrypt_title raise — classify cancel vs genuine failure explicitly.
-            self._update(job_id, status=JobStatus.RUNNING, phase="Analyzing disc", percent=0.0)
-            def _prog(p: float) -> None:
-                self._update(job_id, percent=p)
-            def _stage(label: str) -> None:
-                # New MakeMKV operation → reset the bar so each stage reads 0→100%.
-                self._update(job_id, phase=label, percent=0.0)
-            self._current_job_id = job_id
-            try:
-                mkv_path = await bluray.decrypt_title(
-                    await self._resolve_device(), selection.index, self.scratch_dir,
-                    on_progress=_prog,
-                    on_stage=_stage,
-                    register_proc=lambda pr: setattr(self, "_current_process", pr),
-                )
-            except Exception as exc:
-                self._current_process = None
-                self._current_job_id = None
-                _sweep_scratch(self.scratch_dir)
-                if job_id in self._cancelling or self._jobs[job_id].status == JobStatus.CANCELLED:
-                    self._update(job_id, status=JobStatus.CANCELLED, phase=None)
-                    self._save_record(job_id, JobStatus.CANCELLED)
-                else:
-                    msg = _friendly_makemkv_error(str(exc))
-                    self._update(job_id, status=JobStatus.FAILED, phase=None, error=msg)
-                    self._save_record(job_id, JobStatus.FAILED, error=msg)
-                return
-            # Phase 2: encode (HandBrake on the temp MKV)
-            self._update(job_id, phase="Encoding video", percent=0.0)
-            rc = await self._run_handbrake(
-                job_id, input_file=str(mkv_path), output_path=output_path,
-                selection=selection, encoder_mode=encoder_mode, burn_forced=burn_forced,
-                tail=tail)
-            elapsed = int(time.monotonic() - started)
-            if rc == 0:
-                self._update(job_id, status=JobStatus.DONE, phase=None, percent=100.0)
-                self._save_record(job_id, JobStatus.DONE, rip_seconds=elapsed)
-            else:
-                cancelled = (rc < 0 or job_id in self._cancelling
-                             or self._jobs[job_id].status == JobStatus.CANCELLED)
-                _cleanup_partial(output_path)
-                if cancelled:
-                    self._update(job_id, status=JobStatus.CANCELLED, phase=None)
-                    self._save_record(job_id, JobStatus.CANCELLED)
-                else:
-                    msg = f"HandBrakeCLI exited with code {rc}\n" + "\n".join(tail).strip()
-                    self._update(job_id, status=JobStatus.FAILED, phase=None, error=msg)
-                    self._save_record(job_id, JobStatus.FAILED, error=msg)
-        finally:
-            self._cancelling.discard(job_id)
-            if mkv_path is not None:
-                try:
-                    Path(mkv_path).unlink(missing_ok=True)
-                except OSError:
-                    pass
 
     async def _run_cd_job(self, job_id: str) -> None:
         request = self._cd_requests[job_id]
@@ -503,6 +484,8 @@ class Ripper:
         record = self._records.get(job_id)
         if record is None:
             return
+        if job_id in self._jobs:
+            record.health = self._jobs[job_id].health
         record.status = status
         record.error = error
         record.rip_seconds = rip_seconds
