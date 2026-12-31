@@ -1,0 +1,23 @@
+# DVD Rip product specifications
+
+This is the current behavior reference. The dated designs below explain earlier decisions. Where they differ, use this document and the linked GitHub issue for proposed changes. Update this reference alongside changes to user-visible behavior, deployment, APIs or stored data. Follow the [contribution process](contributing.md) for acceptance and release evidence.
+
+## Runtime and boundaries
+
+- Run one FastAPI process and one serial worker per drive. Linux uses Docker Compose. CPU Quality uses x264 by default. NVIDIA Speed requires the opt-in Compose override, a supported HandBrake encoder and a successful synthetic probe. A failed probe hides Speed and rejects explicit requests. macOS uses native tools with Quality only. See [setup](../README.md) and [hardware validation](https://github.com/timLP79/dvd-rip/issues/12).
+- Resolve the device for each scan and job. A scan owns the drive exclusively. Reject competing scans or rip submissions during a scan with HTTP 409. Opening the app during a rip must leave the drive alone. Cancelling a scan releases the drive after the subprocess stops.
+- Keep credentials in the local environment. Use the configured session protection for pages, API and progress streams. Keep private configuration and media outside version control. The app stores history in SQLite and keeps the live queue in memory. Verify the queue is empty before stopping or recreating the container.
+
+## Media and acceptance
+
+| Area | Behavior to verify | Design history |
+| --- | --- | --- |
+| DVD | Scan titles, map movies or episodes, choose audio and subtitles, encode MP4 and preserve Plex filenames. | [DVD](superpowers/specs/2026-05-18-dvd-rip-design.md) |
+| Blu-ray | Analyze with MakeMKV, decrypt to scratch, encode MKV with selectable subtitles and clean scratch on exit. Show the current phase. | [Blu-ray](superpowers/specs/2026-06-16-bluray-support-design.md) |
+| CD | Detect the audio TOC and use exact disc-ID metadata. Music produces per-track FLAC. Audiobooks default to one MP3 per disc with optional title splitting. | [Audio CD](superpowers/specs/2026-07-04-cd-rip-design.md) |
+| Concurrency | Exercise a busy drive, overlapping scans, cancellation, timeout and a subsequent successful request. | [Scan coordination](superpowers/specs/2026-07-05-scan-concurrency-guard-design.md) |
+| Jobs | Retrieve session jobs and subscribe to per-job server-sent events. Preserve phase, percentage, frame rate, ETA and terminal state. Verify phone layout and opt-in notifications. | [Phone progress](superpowers/specs/2026-06-18-phone-progress-tracking-design.md) |
+| Library | Record outcomes, warn on duplicates and backfill existing video files. Preserve metadata, older rows and unknown aspect values during additive migrations. | [Ledger](superpowers/specs/2026-06-15-movie-library-database-design.md) and [aspect](superpowers/specs/2026-06-19-aspect-ratio-design.md) |
+| Search | Default to completed entries. Filter titles, format, aspect, type, status and dates before pagination. Preserve phone usability. | [Filters](superpowers/specs/2026-06-19-library-filtering-pagination-design.md) |
+
+The [open issues](https://github.com/timLP79/dvd-rip/issues) record known gaps and proposed work. Use synthetic or mocked tests for routine CI and record real drive, disc and encoder evidence separately.

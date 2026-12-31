@@ -1,54 +1,36 @@
-# Project Instructions for AI Agents
+# DVD Rip contributor instructions
 
-This file provides instructions and context for AI coding agents working on this project.
+Follow the [delivery and handoff workflow](docs/contributing.md) and [current specifications](docs/specifications.md).
 
-<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:ca08a54f -->
-## Beads Issue Tracker
+- Search GitHub and Beads before creating work. Define scope and testable acceptance criteria in GitHub first. Cross-link a single Beads task per active or deferred issue. Use matching labels, formal sub-issues and Beads parentage. Record progress, dependencies, evidence and handoffs in Beads. Keep private details out of both trackers.
+- Run `bd prime` and `bd ready` with Beads 1.4.2. Use the configured Dolt origin. Preserve existing data on divergence. Never commit exports, database files or secrets.
+- Use a feature or fix branch, applicable ECC skills and the project checks. Obtain separate read-only review before opening a PR. Resolve findings, repeat affected checks and review material fixes. Document missing checks.
+- Reference the issue and results in the PR. Squash merge after green CI. Verify the merged commit, green main CI, criteria and GitHub closure before closing Beads. Guard branch cleanup and preserve user work, stashes and metadata refs.
+- Verify job status before any service changes. Never interrupt an active queue. Follow the documented handoff process when switching computers.
 
-This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full workflow context and commands.
+## Non-Interactive Shell Commands
 
-### Quick Reference
+**ALWAYS use non-interactive flags** with file operations to avoid hanging on confirmation prompts.
 
+Shell commands like `cp`, `mv`, and `rm` may be aliased to include `-i` (interactive) mode on some systems, causing the agent to hang indefinitely waiting for y/n input.
+
+**Use these forms instead:**
 ```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work
-bd close <id>         # Complete work
+# Force overwrite without prompting
+cp -f source dest           # NOT: cp source dest
+mv -f source dest           # NOT: mv source dest
+rm -f file                  # NOT: rm file
+
+# For recursive operations
+rm -rf directory            # NOT: rm -r directory
+cp -rf source dest          # NOT: cp -r source dest
 ```
 
-### Rules
-
-- Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
-- Run `bd prime` for detailed command reference and session close protocol
-- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
-
-## Session Completion
-
-**When ending a work session**, you MUST complete ALL steps below. Work is NOT complete until `git push` succeeds.
-
-**MANDATORY WORKFLOW:**
-
-1. **File issues for remaining work** - Create issues for anything that needs follow-up
-2. **Run quality gates** (if code changed) - Tests, linters, builds
-3. **Update issue status** - Close finished work, update in-progress items
-4. **PUSH TO REMOTE** - This is MANDATORY:
-   ```bash
-   git pull --rebase
-   bd dolt push
-   git push
-   git status  # MUST show "up to date with origin"
-   ```
-5. **Clean up** - Clear stashes, prune remote branches
-6. **Verify** - All changes committed AND pushed
-7. **Hand off** - Provide context for next session
-
-**CRITICAL RULES:**
-- Work is NOT complete until `git push` succeeds
-- NEVER stop before pushing - that leaves work stranded locally
-- NEVER say "ready to push when you are" - YOU must push
-- If push fails, resolve and retry until it succeeds
-<!-- END BEADS INTEGRATION -->
-
+**Other commands that may prompt:**
+- `scp` - use `-o BatchMode=yes` for non-interactive
+- `ssh` - use `-o BatchMode=yes` to fail instead of prompting
+- `apt-get` - use `-y` flag
+- `brew` - use `HOMEBREW_NO_AUTO_UPDATE=1` env var
 
 ## Build & Test
 
@@ -61,8 +43,8 @@ make native           # create .venv if needed, then serve on :8000
 make build            # build the Docker image (~5–10 min first time)
 make up-d             # start detached
 make logs             # tail container logs
-make down             # stop (refuses if a job is running unless FORCE=1)
-make restart          # rebuild+restart (same guard)
+make down             # stop only after checking authenticated Jobs
+make restart          # recreate after confirming the queue is empty
 
 # Local Python dev (no Docker, no real rip)
 make test             # creates .venv, installs deps, runs pytest
@@ -78,8 +60,7 @@ The Makefile auto-detects `PUID`/`PGID`/`CDROM_GID` from the invoking shell so
 files in `${OUTPUT_DIR}` end up owned by you, not root.
 
 **Never run `make restart` or `make down` while a HandBrake job is in progress** — the
-container's worker dies with the container and leaves a partial MP4. The Makefile's
-`check-no-active-jobs` target enforces this; override with `FORCE=1` if intended.
+container's worker dies with the container and leaves a partial MP4. Check authenticated Jobs first. The Makefile guard can miss jobs when the API requires login.
 
 ## Architecture Overview
 
@@ -146,7 +127,7 @@ Container plumbing (`Dockerfile`, `docker-compose.yml`, `scripts/entrypoint.sh`)
   compile on free-threaded 3.14t. Pinned via `.tool-versions`; the Makefile also picks
   a working interpreter. Test deps live in `requirements-dev.txt` (`pytest-asyncio` is
   mandatory — pytest.ini sets `asyncio_mode=auto`).
-- **Secrets** (just `TMDB_API_KEY` today) live in `.env`, which is gitignored. `.env.example` is the template.
+- **Secrets** (API credentials, registration, session and push keys) live in `.env`, which is gitignored. `.env.example` is the template.
 
 ## Host and encoder compatibility
 

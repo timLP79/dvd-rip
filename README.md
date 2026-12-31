@@ -460,6 +460,13 @@ container scan fails with a permission error:
 3. On a fresh disc, the kernel sometimes re-creates the device with a brief permissions gap.
    Eject and re-insert and try again.
 
+## Contributing
+
+Start with the [current specifications](docs/specifications.md) and [delivery workflow](docs/contributing.md).
+Define requirements in GitHub Issues, cross-link Beads for progress and work on a branch.
+Run the checks, obtain independent review and submit a PR. After green CI and squash merge,
+verify main and GitHub closure before closing the Beads task.
+
 ## Development
 
 ```bash
