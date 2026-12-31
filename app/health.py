@@ -78,8 +78,8 @@ async def monitor(job: Job, device: str, publish: Callable[[RipHealth], None]):
         yield
     finally:
         task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        # Collect the poller's cancellation without swallowing worker shutdown.
+        await asyncio.gather(task, return_exceptions=True)
         await sample()
 
 

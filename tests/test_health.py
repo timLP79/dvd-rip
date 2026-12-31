@@ -223,3 +223,15 @@ def test_linux_error_counter_uses_device_numbers(monkeypatch):
         count = hostenv.drive_errors("/dev/sr0")
     assert count == 42
     assert paths == [Path("/sys/dev/block/11:3/device/ioerr_cnt")]
+
+
+async def test_shutdown_during_monitor_cleanup_propagates(tmp_path):
+    job = enqueue(Ripper(device="/dev/null", output_root=tmp_path))
+
+    async def worker():
+        async with health.monitor(job, "/dev/null", lambda _: None):
+            # Shutdown lands while the context manager awaits its polling task.
+            asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.create_task(worker())
