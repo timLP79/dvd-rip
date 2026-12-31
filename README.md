@@ -63,7 +63,7 @@ natively using `make native`; no Docker or NVIDIA GPU is needed.
    ```bash
    # Install the command-line tools and a supported Python version.
    HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.13 handbrake libdvdcss lsdvd \
-     flac lame libcdio-paranoia libdiscid
+     ffmpeg flac lame libcdio-paranoia libdiscid
 
    # Create the app's Python environment and install its dependencies.
    make venv PYTHON="$(brew --prefix)/bin/python3.13"
@@ -375,6 +375,31 @@ The app keeps a persistent record of every rip in `./data/library.db` (SQLite):
   warns you. It never blocks — you can always re-rip (e.g. from a better disc).
 - **Backfill** — on first start, existing files under `./output` are imported so the
   catalog and duplicate check work immediately.
+
+### Job progress and file checks
+
+For new DVD and Blu-ray jobs, **Jobs** samples the output every five seconds.
+A minute without file growth or reported progress triggers **Possible stall**
+and hides the ETA until progress resumes. During a scan or analysis phase,
+the worker can report progress before a file exists. A pause alone does not
+prove a disc is bad. The app leaves cancellation up to you.
+
+On Linux, a drive I/O count shows new SCSI errors during the job. It counts
+failed operations, including retries, so it can exceed the number of damaged
+sectors. The counter can be unavailable, including on macOS.
+
+After a successful encode, the job stays active while ffprobe inspects the
+file and FFmpeg decodes its video and audio. These checks run before the
+next job. They leave the encoded file intact. On macOS, install the tools
+with `brew install ffmpeg`. Docker includes them after rebuilding the image.
+
+In **Library**, select **Review** and expand a result under the title.
+Drive errors, failed file checks and runtime differences over five seconds
+from the scan merit review. **Decode passed** means the file decoded without
+a reported failure. Skipped scenes can still be missing. **Not checked**
+includes older entries, audio CDs and unavailable checks. Change Status
+to All to include unsuccessful attempts. Rip time measures processing time
+before verification. Runtime measures playback length.
 
 ## User and file permissions
 

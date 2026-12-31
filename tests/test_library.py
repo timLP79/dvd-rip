@@ -276,3 +276,4 @@ def test_artist_column_added_to_legacy_db(tmp_path):
     rows = lib.list_rips()
     assert rows[0].title == "Old Movie"
     assert rows[0].artist is None
+    assert rows[0].health is None

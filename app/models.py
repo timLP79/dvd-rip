@@ -100,6 +100,7 @@ class TitleSelection(BaseModel):
     index: int
     audio_tracks: list[int]
     subtitle_tracks: list[int]
+    duration_seconds: Optional[int] = Field(default=None, ge=0)
     part_index: Optional[int] = None       # movie multi-part numbering
     episode_number: Optional[int] = None   # TV episode number
     episode_title: Optional[str] = None    # TV episode title (informational only;
@@ -193,7 +194,26 @@ class JobStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+class FileCheck(BaseModel):
+    status: Literal["passed", "warning", "failed", "unavailable"]
+    detail: str
+    duration_seconds: Optional[float] = None
+    expected_seconds: Optional[int] = None
+    audio_tracks: Optional[int] = None
+
+
+class RipHealth(BaseModel):
+    output_bytes: Optional[int] = None
+    write_age_seconds: Optional[int] = None
+    idle_seconds: int = 0
+    longest_pause: int = 0
+    drive_errors: Optional[int] = None
+    check: Optional[FileCheck] = None
+
+
 class Job(BaseModel):
+    health: Optional[RipHealth] = None
+    verifying: bool = False
     id: str
     title_index: int
     output_path: str
@@ -207,6 +227,7 @@ class Job(BaseModel):
 
 class RipRecord(BaseModel):
     """A persisted rip ledger entry. Mirrors the `rips` SQLite table."""
+    health: Optional[RipHealth] = None
     id: Optional[int] = None
     created_at: Optional[str] = None          # ISO-8601; set at record time if None
     content_type: ContentType

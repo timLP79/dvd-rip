@@ -21,3 +21,12 @@ This is the current behavior reference. The dated designs below explain earlier 
 | Search | Default to completed entries. Filter titles, format, aspect, type, status and dates before pagination. Preserve phone usability. | [Filters](superpowers/specs/2026-06-19-library-filtering-pagination-design.md) |
 
 The [open issues](https://github.com/timLP79/dvd-rip/issues) record known gaps and proposed work. Use synthetic or mocked tests for routine CI and record real drive, disc and encoder evidence separately.
+
+## Video job health and file verification
+
+[Issue #7](https://github.com/timLP79/dvd-rip/issues/7) extends the [Jobs and Library views](../README.md#job-progress-and-file-checks). Existing clients can omit the selected title's `duration_seconds`. Keep job status independent of file health.
+
+- Sample file bytes, phase, percentage and the Linux drive I/O error counter every five seconds and at the start and end of monitoring. Use the resolved block device number and a per-job baseline. No privileged access, extra disc reads or host logs are required. An unavailable or reset counter gives no all-clear. Preserve previously observed errors.
+- Publish `health` on Jobs and progress events, including when the encoder is silent. After 60 seconds without a change in output size, or without activity before output exists, suppress stale speed and ETA. Clear the live stall warning after recovery. Keep the longest pause and any drive errors.
+- For successful DVD and Blu-ray encodes only, set `verifying` while the worker checks the file. Bound ffprobe to 30 seconds and FFmpeg to 30 minutes. Require positive duration, video and audio. Decode all video and audio streams. A difference greater than five seconds from a known positive scanned duration warrants review. Report unavailable tools and timeouts. Never delete encoded media because verification fails.
+- Persist the final observations and optional file check in a nullable SQLite column. Preserve historical, backfilled and CD records without fabricating results. Library counts reflect current filters before pagination. Drive warnings take precedence over a clean decode. A successful decode cannot prove all source content was recovered.

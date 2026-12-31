@@ -63,6 +63,11 @@ RUN apt-get update \
     && dpkg-reconfigure -f noninteractive libdvd-pkg \
     && rm -rf /var/lib/apt/lists/*
 
+# Inspect and decode completed files after encoding.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY requirements.txt .

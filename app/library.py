@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from .models import ContentType, JobStatus, RipRecord, PushSubscription, PushSubscriptionKeys
+from .models import ContentType, JobStatus, RipHealth, RipRecord, PushSubscription, PushSubscriptionKeys
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS rips (
     source TEXT NOT NULL DEFAULT 'rip',
     disc_format TEXT NOT NULL DEFAULT 'dvd',
     aspect TEXT,
-    artist TEXT
+    artist TEXT,
+    health TEXT
 );
 
 CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -61,6 +62,7 @@ def _now_iso() -> str:
 def _row_to_record(row: sqlite3.Row) -> RipRecord:
     return RipRecord(
         id=row["id"],
+        health=RipHealth.model_validate_json(row["health"]) if row["health"] else None,
         created_at=row["created_at"],
         content_type=row["content_type"],
         title=row["title"],
@@ -147,6 +149,8 @@ class Library:
                 )
             if "aspect" not in cols:
                 conn.execute("ALTER TABLE rips ADD COLUMN aspect TEXT")
+            if "health" not in cols:
+                conn.execute("ALTER TABLE rips ADD COLUMN health TEXT")
             if "artist" not in cols:
                 conn.execute("ALTER TABLE rips ADD COLUMN artist TEXT")
 
@@ -159,8 +163,8 @@ class Library:
                 """INSERT INTO rips (created_at, content_type, title, year, season,
                        episode, tmdb_id, output_path, encoder_mode, burn_forced,
                        file_size_bytes, rip_seconds, status, error, source, disc_format,
-                       aspect, artist)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       aspect, artist, health)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     record.created_at or _now_iso(),
                     ct, record.title, record.year, record.season, record.episode,
@@ -169,6 +173,7 @@ class Library:
                     record.file_size_bytes, record.rip_seconds, status,
                     record.error, record.source, record.disc_format,
                     record.aspect, record.artist,
+                    record.health.model_dump_json() if record.health else None,
                 ),
             )
 
