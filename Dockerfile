@@ -28,20 +28,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # --- MakeMKV (built from source; CLI only, no Qt GUI) ---
-ARG MAKEMKV_VERSION=1.18.4
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG MAKEMKV_VERSION=2.1.0
+RUN --mount=type=bind,source=scripts/verify_makemkv.py,target=/verify_makemkv.py \
+    apt-get update && apt-get install -y --no-install-recommends \
         build-essential pkg-config wget ca-certificates \
         libc6-dev libssl-dev libexpat1-dev zlib1g-dev \
         libavcodec-dev libavutil-dev libavformat-dev \
     && cd /tmp \
-    && wget -q "https://www.makemkv.com/download/makemkv-oss-${MAKEMKV_VERSION}.tar.gz" \
-    && wget -q "https://www.makemkv.com/download/makemkv-bin-${MAKEMKV_VERSION}.tar.gz" \
-    && tar xzf makemkv-oss-${MAKEMKV_VERSION}.tar.gz \
-    && tar xzf makemkv-bin-${MAKEMKV_VERSION}.tar.gz \
-    && cd makemkv-oss-${MAKEMKV_VERSION} \
+    && for part in oss bin; do \
+        file="makemkv-$part-${MAKEMKV_VERSION}.tar.gz"; \
+        wget -nv --https-only -O "$file" "https://www.makemkv.com/download/$file" || exit 1; \
+    done \
+    && python3.12 /verify_makemkv.py "$MAKEMKV_VERSION" \
+    && tar xzf "makemkv-oss-${MAKEMKV_VERSION}.tar.gz" \
+    && tar xzf "makemkv-bin-${MAKEMKV_VERSION}.tar.gz" \
+    && cd "makemkv-oss-${MAKEMKV_VERSION}" \
     && ./configure --disable-gui >/dev/null \
     && make -j"$(nproc)" >/dev/null && make install \
-    && cd ../makemkv-bin-${MAKEMKV_VERSION} \
+    && cd "../makemkv-bin-${MAKEMKV_VERSION}" \
     && mkdir -p tmp && echo accepted > tmp/eula_accepted \
     && make -j"$(nproc)" >/dev/null && make install \
     && cd / && rm -rf /tmp/makemkv-* \
