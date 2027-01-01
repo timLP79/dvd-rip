@@ -119,11 +119,9 @@ For Blu-ray, install MakeMKV from <https://www.makemkv.com/download/> — downlo
 because it fails macOS Gatekeeper). The app finds `makemkvcon` inside the bundle
 automatically; override with `MAKEMKVCON_BIN`.
 
-Then set `MAKEMKV_APP_KEY` in `.env` (the free beta key, which rotates roughly
-monthly). On its first run `make native` writes `~/Library/MakeMKV/settings.conf`
-with that key and `app_UpdateEnable = "0"` — the update check hangs scans at high
-CPU whenever makemkv.com is unreachable, and it is on by default. An existing
-settings.conf is never overwritten, since the MakeMKV GUI owns that file too.
+Follow [Renew and verify MakeMKV registration](#renew-and-verify-makemkv-registration)
+for first setup and later renewals. If you already use the MakeMKV GUI, changing
+`.env` alone may leave the old registration in place.
 
 ### What differs from Linux
 
@@ -284,17 +282,10 @@ To enable:
 
 Blu-ray discs are auto-detected at scan time: when a BD is inserted the UI shows a **Blu-ray** badge next to the disc label and the workflow is otherwise identical to DVD.
 
-Ripping a Blu-ray requires two extra things:
+Before ripping a Blu-ray, check the following settings.
 
-1. **A MakeMKV beta key** — MakeMKV is the only tool with a working libre BD decryption
-   stack. The free beta key rotates roughly monthly; get the current value from the sticky
-   post at <https://forum.makemkv.com/forum/viewtopic.php?t=1053>, then add it to `.env`:
-
-   ```bash
-   MAKEMKV_APP_KEY=T-xxxx...     # paste the current key here
-   ```
-
-   Without it, Blu-ray rips fail immediately (DVD path is unaffected).
+1. **MakeMKV registration** — [set up or renew the registration](#renew-and-verify-makemkv-registration)
+   and check that the expected titles appear. DVD scans work independently of MakeMKV.
 
 2. **~40 GB of transient scratch space** under `./data` — the rip runs in two phases:
    MakeMKV first decrypts the selected title to a temporary MKV in `./data/scratch`,
@@ -310,14 +301,54 @@ Ripping a Blu-ray requires two extra things:
 
    ```bash
    docker compose exec dvd-rip grep "SDF auto" /home/app/MakeMKV_log.txt
-   # -> SDF auto v0a5: PIONEER_BD-RW___BDR-XD08_1.00_BHDL000771UC
+   # -> SDF auto v0a5: <drive-id>
    ```
 
-   Copy that id into `.env` and `make restart`:
+   Copy that id into `.env`. Before running `make restart`, sign in and confirm
+   **Jobs** has no queued or running work.
 
    ```bash
-   MAKEMKV_SDF_STOP=PIONEER_BD-RW___BDR-XD08_1.00_BHDL000771UC
+   MAKEMKV_SDF_STOP=YOUR_DRIVE_ID
    ```
+
+### Renew and verify MakeMKV registration
+
+1. Use your own registration or check the [official beta announcement](https://forum.makemkv.com/forum/viewtopic.php?t=1053)
+   for the current key and expiry. In a local editor, set `MAKEMKV_APP_KEY` in
+   the gitignored `.env` file. Paste the whole value after `=` without quotes,
+   spaces or a trailing comment. Clear any stale shell override with
+   `unset MAKEMKV_APP_KEY`.
+2. If DVD Rip is running, sign in and wait for **Jobs** to show no running or
+   queued work and for any scan to finish. The Makefile guard can miss jobs
+   behind login.
+3. Apply the change on the host that runs DVD Rip.
+   - **Linux** — Run `make restart` to recreate the container, or `make up-d`
+     for a first start. The entrypoint writes the registration from the new
+     environment. A key change alone requires no image rebuild.
+   - **macOS** — Stop any running DVD Rip with **Ctrl+C** and quit MakeMKV. If
+     `~/Library/MakeMKV/settings.conf` already contains settings, update only
+     the quoted `app_Key` value there, preserving the other preferences. If
+     the entry is missing, register through the MakeMKV GUI and quit it.
+     Run `make native`. It writes the key and disables update checks only
+     when the file is missing or empty and a key is set.
+4. With the drive idle, insert a known unprotected Blu-ray. Open DVD Rip or
+   click **Rescan**. Confirm the **Blu-ray** badge and look under **Titles**
+   for numbered entries with the expected durations. If **Main feature** is
+   shown, compare its duration with the movie's runtime. No rip is needed.
+
+The disc label can read `BLURAY` even when the scan succeeds. To name the
+movie, use **Search TMDB** or **Enter manually**.
+
+If MakeMKV reports an old version or rejects registration (exit 253,
+`MSG:5021`), check both the expiry and the installed version. An older build
+may reject a renewed key. On Linux, use a project revision with a compatible
+pinned release and run `make build` before recreating the idle container.
+On macOS, [update MakeMKV](https://www.makemkv.com/download/) and recheck its
+saved registration. Repeat the scan. An empty title list alone does not
+identify the cause, and a scan in evaluation mode does not verify registration.
+
+For support, report only the platform, version and whether the expected titles
+appeared. Keep keys, settings files, expanded Compose output and raw logs private.
 
 ### Blu-ray outputs MKV (not MP4)
 
@@ -352,7 +383,7 @@ The DVD path is unchanged — no extra config needed for DVD-only use.
 | `CDROM_GID`   | `24`          | Host's cdrom group GID (auto-set by `make` from `getent group cdrom`) |
 | `TMDB_API_KEY`| _(unset)_     | Optional: TMDB v3 API key for in-UI title/episode lookup |
 | `LIBRARY_DB`  | `/data/library.db` | SQLite rip ledger; persisted via the `./data:/data` mount |
-| `MAKEMKV_APP_KEY` | _(unset)_ | MakeMKV beta key — required for Blu-ray; rotates ~monthly |
+| `MAKEMKV_APP_KEY` | _(unset)_ | [MakeMKV registration for Blu-ray](#renew-and-verify-makemkv-registration) |
 | `MAKEMKV_SCRATCH` | `/data/scratch` | Scratch dir for transient decrypt MKVs (~40 GB needed) |
 | `MAKEMKV_SDF_STOP` | _(unset)_ | Drive id to run in standard (non-LibreDrive) mode — avoids the 100%-CPU SDF hang on most USB BD drives |
 | `LOG_LEVEL`   | `INFO`        | `DEBUG` for verbose HandBrake stdout        |
