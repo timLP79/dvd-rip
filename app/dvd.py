@@ -70,46 +70,27 @@ async def _spawn(cmd: list[str], timeout: float = 120.0, *, register_proc=None) 
 
 
 def parse_handbrake_scan(stdout: str) -> list[Title]:
-    """Extract titles from a HandBrakeCLI --json --scan stdout dump.
+    """Return usable titles, or an empty list for an unreadable scan."""
+    titles, _ = _parse_scan_result(stdout)
+    return titles
 
-    HandBrake prefixes JSON blocks with labels like 'JSON Title Set:'. We locate that
-    section and parse the brace-balanced JSON that follows.
-    """
-    marker = "JSON Title Set:"
-    pos = stdout.find(marker)
-    if pos < 0:
-        return []
-    start = stdout.find("{", pos)
-    if start < 0:
-        return []
 
-    depth = 0
-    in_str = False
-    escape = False
-    end = -1
-    for i in range(start, len(stdout)):
-        ch = stdout[i]
-        if in_str:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_str = False
-        else:
-            if ch == '"':
-                in_str = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    end = i + 1
-                    break
-    if end < 0:
-        return []
+def _parse_scan_result(stdout: str) -> tuple[list[Title], Optional[str]]:
+    _, marker, data = stdout.partition("JSON Title Set:")
+    if not marker:
+        return [], None
+    try:
+        # Decode one object, ignoring HandBrake diagnostics after the title set.
+        payload, _ = json.JSONDecoder().raw_decode(data.lstrip())
+        return _parse_titles(payload), None
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError) as exc:
+        # Invalid JSON, unexpected field types or a failed Title validation.
+        # Neither the payload nor validation errors are safe to log verbatim.
+        log.warning("Invalid HandBrake title set (%s)", type(exc).__name__)
+        return [], "HandBrake returned incomplete or invalid title data. Please rescan."
 
-    payload = json.loads(stdout[start:end])
+
+def _parse_titles(payload: dict) -> list[Title]:
     main_feature = payload.get("MainFeature")
     titles: list[Title] = []
     for entry in payload.get("TitleList", []):
@@ -215,7 +196,7 @@ async def scan(
             cmds.handbrake, timeout=SCAN_TIMEOUT, register_proc=register_proc)
         if rc != 0:
             log.warning("HandBrakeCLI scan returned %s: %s", rc, stderr.strip()[:500])
-        titles = parse_handbrake_scan(stdout)
+        titles, warning = _parse_scan_result(stdout)
     except FileNotFoundError:
         log.error("HandBrakeCLI not found on PATH")
         warning = "HandBrakeCLI is not installed."

@@ -94,6 +94,26 @@ def test_scan_endpoint_returns_titles(client):
     assert body["titles"][0]["is_main_feature"] is True
 
 
+def test_bad_handbrake_json_warns_and_releases_scan_guard(client):
+    scans = iter(['{"TitleList": [}', '{"TitleList": [{"Index": 2}]}'])
+
+    async def spawn(cmd, **kwargs):
+        if cmd[0] == "lsdvd":
+            return 0, "Disc Title: TEST", ""
+        return 0, "JSON Title Set: " + next(scans), ""
+
+    with patch("app.main.cd.is_audio_cd", return_value=False), \
+         patch("app.main.is_dvd_video", return_value=True), \
+         patch("app.dvd._spawn", side_effect=spawn):
+        first = client.get("/api/scan")
+        assert first.status_code == 200
+        assert first.json()["titles"] == [] and "rescan" in first.json()["warning"].lower()
+        second = client.get("/api/scan")
+        assert second.status_code == 200
+        assert second.json()["titles"][0]["index"] == 2
+        assert second.json()["warning"] is None
+
+
 def test_scan_dvd_skips_makemkv(client):
     """A DVD-Video disc routes to the DVD scanner and never invokes makemkvcon."""
     fake = ScanResult(dvd_label="DVD_DISC", titles=[])

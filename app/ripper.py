@@ -17,6 +17,7 @@ import secrets
 import shlex
 import time
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, Deque, Optional
 
@@ -93,16 +94,34 @@ class Ripper:
         return self.device
 
     async def start(self) -> None:
+        self._ensure_worker()
+
+    def _ensure_worker(self) -> None:
         if self._worker_task is None or self._worker_task.done():
             self._worker_task = asyncio.create_task(self._worker(), name="ripper-worker")
+            self._worker_task.add_done_callback(self._worker_finished)
+
+    def _worker_finished(self, task: asyncio.Task[None]) -> None:
+        error = None if task.cancelled() else task.exception()
+        if task is not self._worker_task:
+            return  # stopped or already replaced by a new submission
+        log.warning("Rip worker stopped unexpectedly", exc_info=error)
+        if not self._queue.empty():
+            self._ensure_worker()
+
+    def _queue_job(self, job_id: str) -> None:
+        self._queue.put_nowait(job_id)
+        # None means start() has not run or shutdown is intentional.
+        if self._worker_task is not None:
+            self._ensure_worker()
+        self._trim_finished()
 
     async def stop(self) -> None:
-        if self._worker_task and not self._worker_task.done():
-            self._worker_task.cancel()
-            try:
-                await self._worker_task
-            except asyncio.CancelledError:
-                pass
+        task, self._worker_task = self._worker_task, None
+        if task and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
     def enqueue(
         self,
@@ -169,8 +188,7 @@ class Ripper:
             aspect=selection.aspect,
             status=JobStatus.QUEUED,
         )
-        self._queue.put_nowait(job_id)
-        self._trim_finished()
+        self._queue_job(job_id)
         return job
 
     def enqueue_cd(self, *, request: CDRipRequest) -> Job:
@@ -197,8 +215,7 @@ class Ripper:
             disc_format="cd",
             status=JobStatus.QUEUED,
         )
-        self._queue.put_nowait(job_id)
-        self._trim_finished()
+        self._queue_job(job_id)
         return job
 
     def get(self, job_id: str) -> Optional[Job]:
@@ -237,8 +254,10 @@ class Ripper:
         job = self._jobs.get(job_id)
         if not job:
             return
-        queue: asyncio.Queue[Job] = asyncio.Queue()
-        self._subscribers[job_id].append(queue)
+        # Keep the last progress snapshot (including verification) and the result.
+        queue: asyncio.Queue[Job] = asyncio.Queue(maxsize=2)
+        subscribers = self._subscribers[job_id]
+        subscribers.append(queue)
         try:
             initial = job.model_copy()
             yield initial
@@ -250,22 +269,30 @@ class Ripper:
                 if update.status in (JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED):
                     return
         finally:
-            try:
-                self._subscribers[job_id].remove(queue)
-            except ValueError:
-                pass
+            # History may have evicted the job while the client was reading.
+            subscribers.remove(queue)
 
     async def _worker(self) -> None:
-        while True:
+        # Cleanup can turn cancellation into a regular exception. Once stop()
+        # detaches us, never take another job, even if that exception was caught.
+        while self._worker_task is asyncio.current_task():
             job_id = await self._queue.get()
             job = self._jobs.get(job_id)
             if not job or job.status == JobStatus.CANCELLED:
                 continue
             try:
                 await self._run_job(job_id)
+            except asyncio.CancelledError:
+                if self._worker_task is asyncio.current_task():
+                    error = "Rip worker stopped unexpectedly."
+                    self._update(job_id, status=JobStatus.FAILED, verifying=False,
+                                 phase=None, error=error)
+                    self._save_record(job_id, JobStatus.FAILED, error=error)
+                raise
             except Exception as exc:
                 log.exception("Unhandled error in rip job %s", job_id)
-                self._update(job_id, status=JobStatus.FAILED, error=str(exc))
+                self._update(job_id, status=JobStatus.FAILED, verifying=False,
+                             phase=None, error=str(exc))
                 self._save_record(job_id, JobStatus.FAILED, error=str(exc))
 
     async def _run_job(self, job_id: str) -> None:
@@ -371,6 +398,14 @@ class Ripper:
         try:
             await self._consume_progress(job_id, proc, tail)
             return await proc.wait()
+        except asyncio.CancelledError:
+            if proc.returncode is None:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.communicate()
+            if proc.returncode:
+                _cleanup_partial(output_path)
+            raise
         finally:
             self._current_process = None
 
@@ -391,8 +426,6 @@ class Ripper:
                 register_proc=lambda pr: setattr(self, "_current_process", pr),
             )
         except Exception as exc:
-            self._current_process = None
-            self._current_job_id = None
             _sweep_scratch_wavs(self.scratch_dir)
             if job_id in self._cancelling or self._jobs[job_id].status == JobStatus.CANCELLED:
                 self._update(job_id, status=JobStatus.CANCELLED, phase=None)
@@ -403,9 +436,9 @@ class Ripper:
                 self._save_record(job_id, JobStatus.FAILED, error=msg)
             return
         finally:
+            self._current_process = None
+            self._current_job_id = None
             self._cancelling.discard(job_id)
-        self._current_process = None
-        self._current_job_id = None
         elapsed = int(time.monotonic() - started)
         record = self._records.get(job_id)
         if record is not None:
@@ -517,6 +550,8 @@ class Ripper:
             setattr(job, key, value)
         snapshot = job.model_copy()
         for queue in self._subscribers.get(job_id, []):
+            if queue.full():
+                queue.get_nowait()
             queue.put_nowait(snapshot)
 
     def _trim_finished(self) -> None:
@@ -550,8 +585,9 @@ def _cleanup_partial(path_str: str) -> None:
     """
     try:
         Path(path_str).unlink(missing_ok=True)
-    except OSError:
-        pass
+    except OSError as exc:
+        log.warning("Could not remove partial output (%s, errno %s)",
+                    type(exc).__name__, exc.errno)
 
 
 def _sweep_scratch(scratch_dir: str) -> None:

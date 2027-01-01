@@ -8,6 +8,12 @@ This is the current behavior reference. The dated designs below explain earlier 
 - Resolve the device for each scan and job. A scan owns the drive exclusively. Reject competing scans or rip submissions during a scan with HTTP 409. Opening the app during a rip must leave the drive alone. Cancelling a scan releases the drive after the subprocess stops.
 - Keep credentials in the local environment. Use the configured session protection for pages, API and progress streams. Keep private configuration and media outside version control. The app stores history in SQLite and keeps the live queue in memory. Verify the queue is empty before stopping or recreating the container.
 
+### Failure recovery and progress
+
+- If the worker stops unexpectedly, mark an interrupted rip as failed and release the drive before starting the next queued video or CD job. If the queue is empty, recover on the next submission. Intentional shutdown leaves the worker stopped. The queue does not survive a process restart.
+- Keep at most two pending snapshots per progress listener. A slow client can skip intermediate progress but still receives the last update before completion and the final result, including failure or cancellation. A connected listener can finish after the job leaves recent history.
+- An incomplete or malformed HandBrake title set returns no titles and a warning to rescan. A failed attempt to remove a partial output logs a warning without revealing the media path or changing the job result.
+
 ## Media and acceptance
 
 | Area | Behavior to verify | Design history |

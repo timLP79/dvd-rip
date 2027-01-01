@@ -326,3 +326,59 @@ async def test_rip_disc_removes_written_files_on_failure(tmp_path):
     assert not list((tmp_path / "Music").rglob("*.flac"))
     # Scratch WAVs are swept even on the failure path (both modes).
     assert not list((tmp_path / "scratch").glob("*.wav"))
+
+
+async def test_extract_track_propagates_shutdown_during_poller_cleanup(tmp_path):
+    import asyncio
+
+    async def spawn(cmd, **kwargs):
+        await asyncio.sleep(0)
+        asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+        return 0, ""
+
+    task = asyncio.create_task(cd._extract_track(
+        ["reader"], wav=tmp_path / "track.wav", expected_bytes=100,
+        on_frac=lambda _: None, register_proc=None, spawn=spawn,
+    ))
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.parametrize("mode,split,interrupt", [
+    ("music", False, "reader"), ("music", False, "encoder"),
+    ("audiobook", True, "encoder"), ("audiobook", False, "encoder"),
+])
+async def test_worker_loss_removes_interrupted_cd_file(tmp_path, mode, split, interrupt):
+    import asyncio
+
+    async def spawn(cmd, **kwargs):
+        output = Path(_out_path(cmd))
+        if cmd[0] == hostenv.CDPARANOIA_BIN and interrupt == "encoder":
+            _fake_wav(output)
+            return 0, ""
+        output.write_bytes(b"partial")
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await rip_disc("/dev/null", mode=mode, output_root=tmp_path,
+                       creator="Artist", title="Album", year=None, disc_number=1,
+                       total_discs=None, tracks=[CDTrackSelection(number=1)], split=split,
+                       scratch_dir=str(tmp_path / "scratch"), spawn=spawn)
+    assert not any(p.is_file() for p in tmp_path.rglob("*"))
+
+
+async def test_cd_cleanup_failure_preserves_original_error(tmp_path, monkeypatch, caplog):
+    async def failed_reader(cmd, **kwargs):
+        return 1, "read failed"
+
+    def denied(path, **kwargs):
+        raise PermissionError(13, "denied", str(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", denied)
+        with pytest.raises(cd.RipError, match="read failed"):
+            await rip_disc("/dev/null", mode="music", output_root=tmp_path,
+                           creator="Artist", title="Album", year=None, disc_number=1,
+                           total_discs=None, tracks=[CDTrackSelection(number=1)],
+                           scratch_dir=str(tmp_path / "scratch"), spawn=failed_reader)
+    assert "PermissionError" in caplog.text and str(tmp_path) not in caplog.text
