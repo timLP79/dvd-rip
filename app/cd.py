@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
@@ -171,7 +172,15 @@ async def _spawn(cmd: list[str], *, register_proc: Optional[Callable] = None) ->
         *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     if register_proc:
         register_proc(proc)
-    out, _ = await proc.communicate()
+    try:
+        out, _ = await proc.communicate()
+    except asyncio.CancelledError:
+        # A replacement worker must not inherit a drive still in use.
+        if proc.returncode is None:
+            with suppress(ProcessLookupError):
+                proc.kill()
+            await proc.communicate()
+        raise
     return proc.returncode or 0, out.decode(errors="replace")
 
 
@@ -196,29 +205,33 @@ async def _extract_track(cmd, *, wav, expected_bytes, on_frac, register_proc, sp
     poll = None
     if on_frac and expected_bytes:
         async def _poll():
-            try:
-                while True:
-                    try:
-                        size = Path(wav).stat().st_size
-                    except OSError:
-                        size = 0
-                    try:
-                        on_frac(_wav_frac(size, expected_bytes))
-                    except Exception:
-                        return   # progress is best-effort; never let it affect the rip
-                    await asyncio.sleep(0.5)
-            except asyncio.CancelledError:
-                pass
+            while True:
+                try:
+                    size = Path(wav).stat().st_size
+                except OSError:
+                    size = 0
+                try:
+                    on_frac(_wav_frac(size, expected_bytes))
+                except Exception:
+                    return   # progress is best-effort; never let it affect the rip
+                await asyncio.sleep(0.5)
         poll = asyncio.create_task(_poll())
     try:
         return await spawn(cmd, register_proc=register_proc)
     finally:
         if poll:
             poll.cancel()
-            try:
-                await poll
-            except asyncio.CancelledError:
-                pass
+            # Collect the poller's cancellation without swallowing worker shutdown.
+            await asyncio.gather(poll, return_exceptions=True)
+
+
+def _remove_cd_file(path: Path) -> None:
+    """Keep cleanup errors from masking the rip result or worker cancellation."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("Could not remove CD scratch or partial output (%s, errno %s)",
+                    type(exc).__name__, exc.errno)
 
 
 async def rip_disc(
@@ -274,13 +287,14 @@ async def rip_disc(
             on_frac = (
                 (lambda f, _i=i: on_progress(round((_i + f) / total * scale, 1)))
                 if on_progress else None)
+            # Track each destination before the subprocess can leave a partial file.
+            wavs.append(wav)
             rc, out = await _extract_track(
                 [hostenv.CDPARANOIA_BIN, "-d", device, str(t.number), str(wav)],
                 wav=wav, expected_bytes=(t.duration_seconds or 0) * _CDDA_BYTES_PER_SEC,
                 on_frac=on_frac, register_proc=register_proc, spawn=spawn)
             if rc != 0:
                 raise RipError(f"cdparanoia failed on track {t.number} (rc={rc})\n{out}".strip())
-            wavs.append(wav)
 
             if per_track:
                 if mode == "music":
@@ -288,6 +302,7 @@ async def rip_disc(
                         output_root, artist=creator, album=title, disc_number=disc_number,
                         total_discs=total_discs, track_number=t.number, track_title=t.title))
                     out_path.parent.mkdir(parents=True, exist_ok=True)
+                    written.append(out_path)
                     rc, out = await spawn(flac_args(
                         wav, out_path, artist=creator, album=title,
                         title=clean_track_title(t.title, t.number),
@@ -301,6 +316,7 @@ async def rip_disc(
                         output_root, author=creator, book=title, disc_number=disc_number,
                         total_discs=total_discs, track_number=t.number, track_title=t.title))
                     out_path.parent.mkdir(parents=True, exist_ok=True)
+                    written.append(out_path)
                     rc, out = await spawn(lame_track_args(
                         wav, out_path, artist=creator,
                         title=clean_track_title(t.title, t.number), album=title,
@@ -309,8 +325,7 @@ async def rip_disc(
                         register_proc=register_proc)
                     if rc != 0:
                         raise RipError(f"lame failed on track {t.number} (rc={rc})\n{out}".strip())
-                written.append(out_path)
-                wav.unlink(missing_ok=True)
+                _remove_cd_file(wav)
 
         if mode == "audiobook" and not split:
             if on_stage:
@@ -320,22 +335,22 @@ async def rip_disc(
                 disc_number=disc_number, total_discs=total_discs))
             out_path.parent.mkdir(parents=True, exist_ok=True)
             join_wavs(wavs, joined)
+            written.append(out_path)
             rc, out = await spawn(lame_args(
                 joined, out_path, artist=creator, title=title, album=title,
                 disc_number=disc_number, total_discs=total_discs, year=year),
                 register_proc=register_proc)
             if rc != 0:
                 raise RipError(f"lame failed encoding disc (rc={rc})\n{out}".strip())
-            written.append(out_path)
 
         if on_progress:
             on_progress(100)
         return written
     except BaseException:
         for p in written:
-            Path(p).unlink(missing_ok=True)
+            _remove_cd_file(p)
         raise
     finally:
         for w in wavs:
-            Path(w).unlink(missing_ok=True)
-        joined.unlink(missing_ok=True)
+            _remove_cd_file(w)
+        _remove_cd_file(joined)

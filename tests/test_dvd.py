@@ -210,3 +210,24 @@ def test_successful_scan_has_no_warning(monkeypatch):
     monkeypatch.setattr(dvd, "_spawn", fake_spawn)
     result = asyncio.run(dvd.scan("/dev/sr0"))
     assert result.titles and result.warning is None
+
+
+@pytest.mark.parametrize("payload", [
+    "", '{"TitleList": [', '{"TitleList": [}', '{"TitleList": [null]}',
+])
+async def test_bad_title_set_warns_then_scan_recovers(monkeypatch, payload):
+    bad = "JSON Title Set: " + payload
+    scans = iter([bad, _read("scan_normal.txt")])
+
+    async def spawn(cmd, **kwargs):
+        if cmd[0] == "lsdvd":
+            return 0, "Disc Title: TEST", ""
+        return 0, next(scans), ""
+
+    monkeypatch.setattr(dvd, "_spawn", spawn)
+    result = await dvd.scan("/dev/null")
+    assert result.dvd_label == "TEST" and result.titles == []
+    assert result.warning and "rescan" in result.warning.lower()
+    assert parse_handbrake_scan(bad) == []
+    recovered = await dvd.scan("/dev/null")
+    assert len(recovered.titles) == 3 and recovered.warning is None
