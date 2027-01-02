@@ -10,6 +10,9 @@ This is the current behavior reference. The dated designs below explain earlier 
 
 ### Failure recovery and progress
 
+- While a rip request is pending, disable its submit button. Repeated requests for queued or running work reuse the existing job. After a job finishes, fails or is cancelled, the same request can start a new job.
+- `POST /api/rip` matches each title by disc format and label, requested destination before filename suffixes, title number, ordered audio and subtitle selections, encoder and forced subtitle option. An empty audio selection defaults to track 1. `POST /api/cd/rip` matches the complete validated CD request, including the disc ID when supplied.
+- Both endpoints return distinct `job_ids` in request order and list previously active matches in `reused_job_ids`. A partially overlapping batch queues only new work. Matching uses submitted data alone. Labels can repeat, especially the generic Blu-ray label. Keep the disc in the drive until its jobs finish.
 - If the worker stops unexpectedly, mark an interrupted rip as failed and release the drive before starting the next queued video or CD job. If the queue is empty, recover on the next submission. Intentional shutdown leaves the worker stopped. The queue does not survive a process restart.
 - Keep at most two pending snapshots per progress listener. A slow client can skip intermediate progress but still receives the last update before completion and the final result, including failure or cancellation. A connected listener can finish after the job leaves recent history.
 - An incomplete or malformed HandBrake title set returns no titles and a warning to rescan. A failed attempt to remove a partial output logs a warning without revealing the media path or changing the job result.

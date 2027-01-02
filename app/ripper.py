@@ -68,6 +68,7 @@ class Ripper:
         self.push = push
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._jobs: dict[str, Job] = {}
+        self._active_requests: dict[str, tuple] = {}
         self._job_order: list[str] = []
         self._selections: dict[str, tuple[TitleSelection, EncoderMode, str, bool, str]] = {}
         self._records: dict[str, RipRecord] = {}
@@ -109,7 +110,16 @@ class Ripper:
         if not self._queue.empty():
             self._ensure_worker()
 
-    def _queue_job(self, job_id: str) -> None:
+    def _matching_job(self, request_key: tuple) -> Optional[Job]:
+        # Both enqueue paths run synchronously on the single worker's event loop.
+        # No other submission can intervene between this lookup and _queue_job.
+        for job_id, key in self._active_requests.items():
+            if key == request_key:
+                return self._jobs[job_id]
+        return None
+
+    def _queue_job(self, job_id: str, request_key: tuple) -> None:
+        self._active_requests[job_id] = request_key
         self._queue.put_nowait(job_id)
         # None means start() has not run or shutdown is intentional.
         if self._worker_task is not None:
@@ -131,6 +141,7 @@ class Ripper:
         content_type: ContentType,
         burn_forced: bool = True,
         disc_format: str = "dvd",
+        disc_label: str = "",
         movie: Optional[MovieMetadata] = None,
         tv: Optional[TVMetadata] = None,
     ) -> Job:
@@ -160,6 +171,15 @@ class Ripper:
                 ext=ext,
             )
 
+        # Match the requested destination before unique_path adds a suffix.
+        # Match HandBrake's track 1 fallback and preserve explicit track order.
+        request_key = (
+            disc_format, disc_label, output_path, selection.index, encoder_mode, burn_forced,
+            tuple(selection.audio_tracks or [1]), tuple(selection.subtitle_tracks),
+        )
+        existing = self._matching_job(request_key)
+        if existing is not None:
+            return existing
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path = unique_path(output_path)
 
@@ -188,10 +208,14 @@ class Ripper:
             aspect=selection.aspect,
             status=JobStatus.QUEUED,
         )
-        self._queue_job(job_id)
+        self._queue_job(job_id, request_key)
         return job
 
     def enqueue_cd(self, *, request: CDRipRequest) -> Job:
+        request_key = ("cd", request)
+        existing = self._matching_job(request_key)
+        if existing is not None:
+            return existing
         # Display path = the album/book folder (one disc = one queue job).
         if request.mode == "audiobook":
             folder = audiobook_path(
@@ -215,7 +239,7 @@ class Ripper:
             disc_format="cd",
             status=JobStatus.QUEUED,
         )
-        self._queue_job(job_id)
+        self._queue_job(job_id, request_key)
         return job
 
     def get(self, job_id: str) -> Optional[Job]:
@@ -548,6 +572,8 @@ class Ripper:
             return
         for key, value in fields.items():
             setattr(job, key, value)
+        if job.status in (JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED):
+            self._active_requests.pop(job_id, None)
         snapshot = job.model_copy()
         for queue in self._subscribers.get(job_id, []):
             if queue.full():

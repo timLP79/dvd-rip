@@ -107,7 +107,7 @@
       </div>
 
       <div class="actions">
-        <span id="rip-status" class="rip-status"></span>
+        <span id="rip-status" class="rip-status" role="status"></span>
         <button id="btn-rip" type="button" disabled>Start Rip</button>
       </div>
     </section>
@@ -158,7 +158,7 @@
       </div>
 
       <div class="actions">
-        <span id="cd-rip-status" class="rip-status"></span>
+        <span id="cd-rip-status" class="rip-status" role="status"></span>
         <button id="btn-cd-rip" type="button">Rip Disc</button>
       </div>
     </section>
@@ -177,7 +177,8 @@
         <h2>Jobs</h2>
         <button id="btn-notify" type="button" class="ghost" hidden>Enable notifications</button>
       </div>
-      <ul id="jobs-list" class="jobs"></ul>
+      <span id="jobs-error" class="rip-status error" role="status"></span>
+      <ul id="jobs-list" class="jobs" hidden></ul>
     </section>
   </main>
 

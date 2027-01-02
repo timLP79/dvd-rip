@@ -3,6 +3,8 @@
 const state = {
   scan: null,
   scanCancelled: false,
+  submitting: false,
+  jobsRefresh: 0,
   jobStreams: new Map(),     // job_id -> EventSource
   contentType: 'movie',      // 'movie' | 'tv'
   selectedMeta: null,        // {type:'movie', title, year, tmdb_id?} or {type:'tv', show, season, tmdb_id?}
@@ -617,23 +619,7 @@ async function startCDRip() {
     statusEl.classList.add('error');
     return;
   }
-  statusEl.classList.remove('error');
-  statusEl.textContent = 'Queuing…';
-  try {
-    const res = await fetch('/api/cd/rip', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    const { job_ids } = await res.json();
-    statusEl.textContent = `Queued (${job_ids.length}).`;
-    refreshJobs();
-    job_ids.forEach(streamJob);
-  } catch (err) {
-    statusEl.textContent = `Rip failed: ${err.message || err}`;
-    statusEl.classList.add('error');
-  }
+  await submitRip('/api/cd/rip', req, $('#btn-cd-rip'), statusEl);
 }
 
 // Show inline assignment widgets (episode input for TV, cd-N for Movie) only
@@ -669,6 +655,7 @@ function renderTitleAssignments() {
 }
 
 function updateRipButton() {
+  if (state.submitting) return;
   const anyPicked = $$('.pick:checked').length > 0;
   const metaOk = !!state.selectedMeta;
   $('#btn-rip').disabled = !(anyPicked && metaOk);
@@ -754,33 +741,72 @@ async function startRip() {
       tmdb_id: state.selectedMeta.tmdb_id || null,
     };
   }
-  const res = await fetch('/api/rip', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const txt = await res.text();
-    showRipStatus(`Failed to start rip: ${txt}`, true);
-    return;
+  await submitRip('/api/rip', body, $('#btn-rip'), $('#rip-status'));
+}
+
+async function submitRip(endpoint, body, button, status) {
+  if (state.submitting || button.disabled) return;
+  state.submitting = true;
+  button.disabled = true;
+  status.classList.remove('error');
+  status.textContent = 'Queuing…';
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      status.textContent = typeof detail?.detail === 'string'
+        ? detail.detail : `Could not queue rip (HTTP ${res.status}).`;
+      status.classList.add('error');
+      return;
+    }
+    const { job_ids, reused_job_ids = [] } = await res.json();
+    const reused = reused_job_ids.length;
+    const added = job_ids.length - reused;
+    const message = [];
+    if (added) message.push(`Queued ${added} new job${added === 1 ? '' : 's'}.`);
+    if (reused) message.push(`${reused} already queued or running. See Jobs.`);
+    status.textContent = message.join(' ');
+    // A status refresh failure must not imply that the submission failed.
+    if (!await refreshJobs()) {
+      status.textContent += ' Refresh the page to check progress.';
+    }
+  } catch {
+    status.textContent = 'Could not confirm the request. Check Jobs before retrying.';
+    status.classList.add('error');
+  } finally {
+    state.submitting = false;
+    button.disabled = endpoint === '/api/rip' && (!state.selectedMeta || !$('.pick:checked'));
   }
-  const { job_ids } = await res.json();
-  await refreshJobs();
-  job_ids.forEach(streamJob);
-  showRipStatus(`Queued ${job_ids.length} job(s)`, false);
 }
 
 // ---------- Jobs ----------
 
 async function refreshJobs() {
-  const res = await fetch('/api/jobs');
-  if (!res.ok) return;
-  const jobs = await res.json();
+  const refresh = ++state.jobsRefresh;
   const list = $('#jobs-list');
-  list.replaceChildren();
-  for (const job of jobs) {
-    list.appendChild(renderJob(job));
-    if (['queued', 'running'].includes(job.status)) streamJob(job.id);
+  try {
+    const res = await fetch('/api/jobs');
+    if (!res.ok) throw new Error('Jobs unavailable');
+    const jobs = await res.json();
+    // A slow initial request must not erase jobs from a later submission.
+    if (refresh !== state.jobsRefresh) return;
+    $('#jobs-error').textContent = '';
+    list.hidden = false;
+    list.replaceChildren();
+    for (const job of jobs) {
+      list.appendChild(renderJob(job));
+      if (['queued', 'running'].includes(job.status)) streamJob(job.id);
+    }
+    return true;
+  } catch {
+    if (refresh !== state.jobsRefresh) return;
+    list.hidden = !list.childElementCount;
+    $('#jobs-error').textContent = 'Could not load Jobs. Refresh the page.';
+    return false;
   }
 }
 
