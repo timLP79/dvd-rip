@@ -475,3 +475,99 @@ def test_cd_rip_blocked_while_scanning(client):
         assert res.status_code == 409
     finally:
         coord._busy = False
+
+
+@pytest.fixture
+def idle_queue(client):
+    # Keep real enqueue logic, but never run a media tool.
+    worker = client.app.state.ripper
+    client.portal.call(worker.stop)
+    return worker
+
+
+def _movie(**selection):
+    return {
+        "dvd_label": "TEST", "disc_format": "bluray", "content_type": "movie",
+        "movie": {"title": "Example", "year": 2020},
+        "titles": [{"index": 2, "audio_tracks": [1], "subtitle_tracks": [], **selection}],
+    }
+
+
+def test_repeated_rip_requests_share_one_active_job(client, idle_queue):
+    from app.models import JobStatus
+
+    first = client.post("/api/rip", json=_movie()).json()
+    job_id, = first["job_ids"]
+    assert first["reused_job_ids"] == []
+    for i in range(23):
+        if i == 1:
+            idle_queue._update(job_id, status=JobStatus.RUNNING)
+            # Output filenames may have changed since submission.
+            idle_queue._update(job_id, output_path="/output/suffixed_2.mkv")
+        result = client.post("/api/rip", json=_movie(part_index=1)).json()
+        assert result == {"job_ids": [job_id], "reused_job_ids": [job_id]}
+    assert len(client.get("/api/jobs").json()) == idle_queue._queue.qsize() == 1
+
+
+def test_default_audio_reuses_track_one_but_preserves_order_and_encoder(client, idle_queue, monkeypatch):
+    monkeypatch.setattr("app.hostenv.speed_mode_available", lambda: True)
+    original = client.post("/api/rip", json=_movie(audio_tracks=[])).json()["job_ids"]
+    assert client.post("/api/rip", json=_movie()).json()["reused_job_ids"] == original
+    for body in [_movie(audio_tracks=[1, 2]), _movie(audio_tracks=[2, 1]),
+                 {**_movie(), "encoder_mode": "speed"}]:
+        assert client.post("/api/rip", json=body).json()["reused_job_ids"] == []
+    assert idle_queue._queue.qsize() == 4
+
+
+def test_active_jobs_distinguish_submitted_disc_identifiers(client, idle_queue):
+    from app.models import JobStatus
+
+    video = {**_movie(), "disc_format": "dvd"}
+    cd = {"mode": "music", "creator": "Artist", "title": "Album", "tracks": [{"number": 1}]}
+    for endpoint, body, field in [("/api/rip", video, "dvd_label"), ("/api/cd/rip", cd, "disc_id")]:
+        first = {**body, field: "DISC_A"}
+        original = client.post(endpoint, json=first).json()["job_ids"]
+        idle_queue._update(original[0], status=JobStatus.RUNNING)
+        assert client.post(endpoint, json=first).json()["reused_job_ids"] == original
+        other = client.post(endpoint, json={**body, field: "DISC_B"}).json()
+        assert other["job_ids"] != original and other["reused_job_ids"] == []
+    assert idle_queue._queue.qsize() == 4
+
+
+def test_overlapping_batches_preserve_distinct_choices(client, idle_queue):
+    def episode(index, number):
+        return {"index": index, "episode_number": number, "audio_tracks": [1], "subtitle_tracks": []}
+
+    payload = {"dvd_label": "TEST", "content_type": "tv", "tv": {"show": "Series", "season": 1}}
+    a, b, c = episode(1, 1), episode(2, 2), episode(3, 3)
+    initial = client.post("/api/rip", json={**payload, "titles": [a, b, b]}).json()
+    one, two = initial["job_ids"]
+    assert one != two and initial["reused_job_ids"] == []
+    overlap = client.post("/api/rip", json={**payload, "titles": [b, c]}).json()
+    assert overlap["reused_job_ids"] == [two]
+    assert overlap["job_ids"][0] == two and len(overlap["job_ids"]) == 2
+    for body in [_movie(), _movie(index=3), _movie(part_index=2), _movie(audio_tracks=[2]),
+                 _movie(subtitle_tracks=[1]), {**_movie(), "burn_forced_subtitles": False},
+                 {**_movie(), "disc_format": "dvd"}]:
+        assert client.post("/api/rip", json=body).json()["reused_job_ids"] == []
+    assert idle_queue._queue.qsize() == 10
+
+
+@pytest.mark.parametrize("status", ["done", "failed", "cancelled"])
+@pytest.mark.parametrize("media", ["video", "cd"])
+def test_terminal_job_allows_resubmission(client, idle_queue, media, status):
+    from app.models import JobStatus
+
+    endpoint, body = "/api/rip", _movie()
+    if media == "cd":
+        endpoint = "/api/cd/rip"
+        body = {"mode": "music", "creator": "Artist", "title": "Album",
+                "tracks": [{"number": 1}]}
+    original = client.post(endpoint, json=body).json()["job_ids"]
+    assert client.post(endpoint, json=body).json()["reused_job_ids"] == original
+    if media == "cd":
+        other = {**body, "tracks": [{"number": 2}]}
+        assert client.post(endpoint, json=other).json()["reused_job_ids"] == []
+    idle_queue._update(original[0], status=JobStatus(status))
+    again = client.post(endpoint, json=body).json()
+    assert again["job_ids"] != original and again["reused_job_ids"] == []

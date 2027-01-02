@@ -17,17 +17,17 @@ def worker(tmp_path):
     return ripper.Ripper(device="/dev/null", output_root=tmp_path, scratch_dir=str(tmp_path))
 
 
-def video(worker):
+def video(worker, index=1):
     return worker.enqueue(
-        selection=TitleSelection(index=1, audio_tracks=[1], subtitle_tracks=[]),
+        selection=TitleSelection(index=index, audio_tracks=[1], subtitle_tracks=[]),
         encoder_mode=EncoderMode.QUALITY, content_type=ContentType.MOVIE,
         movie=MovieMetadata(title="Example"),
     )
 
 
-def audio(worker):
+def audio(worker, index=1):
     return worker.enqueue_cd(request=CDRipRequest(
-        mode="music", creator="Artist", title="Album", tracks=[{"number": 1}],
+        mode="music", creator="Artist", title="Album", tracks=[{"number": index}],
     ))
 
 
@@ -44,7 +44,7 @@ async def test_lost_idle_worker_recovers_once_on_submission(worker, monkeypatch,
             await old
         first = submit(worker)
         replacement = worker._worker_task
-        second = submit(worker)
+        second = submit(worker, index=2)
         assert replacement is not old and worker._worker_task is replacement
         assert await asyncio.wait_for(seen.get(), 1) == first.id
         assert await asyncio.wait_for(seen.get(), 1) == second.id
@@ -110,7 +110,7 @@ async def test_interrupted_worker_reaps_child_before_next_job(worker, monkeypatc
     await worker.start()
     try:
         first = video(worker) if source == "video" else audio(worker)
-        second = audio(worker)
+        second = audio(worker, index=2)
         await asyncio.wait_for(started.wait(), 2)
         if source == "video":
             Path(first.output_path).write_bytes(b"partial")

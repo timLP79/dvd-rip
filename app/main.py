@@ -286,6 +286,12 @@ def _require_scan_idle(request: Request) -> None:
         raise HTTPException(status_code=409, detail="Scan in progress; wait for it to finish or cancel it")
 
 
+def _submission_result(job_ids: list[str], previous: set[str]) -> dict:
+    # A repeated title within a single batch counts once, even on its first POST.
+    unique = list(dict.fromkeys(job_ids))
+    return {"job_ids": unique, "reused_job_ids": [jid for jid in unique if jid in previous]}
+
+
 @app.post("/api/rip", dependencies=[Depends(_require_scan_idle)])
 async def api_rip(payload: RipRequest, request: Request) -> dict:
     if not payload.titles:
@@ -311,6 +317,7 @@ async def api_rip(payload: RipRequest, request: Request) -> dict:
             )
 
     ripper: Ripper = request.app.state.ripper
+    previous = {job.id for job in ripper.list_jobs()}
     job_ids: list[str] = []
     for selection in payload.titles:
         job = ripper.enqueue(
@@ -319,11 +326,12 @@ async def api_rip(payload: RipRequest, request: Request) -> dict:
             content_type=payload.content_type,
             burn_forced=payload.burn_forced_subtitles,
             disc_format=payload.disc_format,
+            disc_label=payload.dvd_label,
             movie=payload.movie,
             tv=payload.tv,
         )
         job_ids.append(job.id)
-    return {"job_ids": job_ids}
+    return _submission_result(job_ids, previous)
 
 
 @app.post("/api/cd/rip", dependencies=[Depends(_require_scan_idle)])
@@ -333,8 +341,9 @@ async def api_cd_rip(payload: CDRipRequest, request: Request) -> dict:
     if not payload.creator.strip() or not payload.title.strip():
         raise HTTPException(status_code=400, detail="creator and title are required")
     ripper: Ripper = request.app.state.ripper
+    previous = {job.id for job in ripper.list_jobs()}
     job = ripper.enqueue_cd(request=payload)
-    return {"job_ids": [job.id]}
+    return _submission_result([job.id], previous)
 
 
 @app.get("/api/library", response_model=list[RipRecord])
